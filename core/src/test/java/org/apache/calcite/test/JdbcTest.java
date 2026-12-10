@@ -3461,6 +3461,41 @@ public class JdbcTest {
             + "DEPTNO=30; X=0\n");
   }
 
+  /** AggregateExpandDistinctAggregatesRule, in the configuration that uses a
+   * join, splits SUM WITHIN DISTINCT into a bottom and a top Aggregate, and
+   * keeps the WITHIN DISTINCT keys of the old input in the top Aggregate.
+   * Result validated with PostgreSQL 14, using COUNT(DISTINCT mgr) and the
+   * sum of CHAR_LENGTH(job) over the distinct jobs of each department. */
+  @Test void testAggregateExpandDistinctToJoinWithinDistinct() {
+    final String sql = "select deptno, count(distinct mgr) as c,\n"
+        + " sum(char_length(job)) within distinct (job) as s\n"
+        + "from emp group by deptno order by deptno";
+    queryAfterHepRules(sql,
+        CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES_TO_JOIN)
+        .returns("DEPTNO=10; C=2; S=21\n"
+            + "DEPTNO=20; C=4; S=19\n"
+            + "DEPTNO=30; C=2; S=20\n");
+  }
+
+  /** AggregateExpandDistinctAggregatesRule keeps the WITHIN DISTINCT keys of
+   * the old input when it rewrites a DISTINCT call next to COUNT(*), in both
+   * configurations: with grouping sets and with a join.
+   * ENAME is unique, so the result is SUM(DISTINCT sal).
+   * Result validated with PostgreSQL 14, using SUM(DISTINCT sal). */
+  @Test void testAggregateExpandDistinctDistinctWithinDistinct() {
+    final String sql = "select deptno, count(*) as c,\n"
+        + " sum(distinct sal) within distinct (ename) as s\n"
+        + "from emp group by deptno order by deptno";
+    final String expected = "DEPTNO=10; C=3; S=8750.00\n"
+        + "DEPTNO=20; C=5; S=7875.00\n"
+        + "DEPTNO=30; C=6; S=8150.00\n";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES)
+        .returns(expected);
+    queryAfterHepRules(sql,
+        CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES_TO_JOIN)
+        .returns(expected);
+  }
+
   @Test void testAggregateFilter() {
     final String s = "select \"the_month\",\n"
         + " count(*) as \"c\",\n"
