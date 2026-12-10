@@ -49,6 +49,7 @@ import org.apache.calcite.linq4j.Ord;
 import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.linq4j.Queryable;
 import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
 import org.apache.calcite.prepare.Prepare;
@@ -3381,6 +3382,83 @@ public class JdbcTest {
         .query(sql)
         .withHook(Hook.PROGRAM, Hook.propertyJ(Programs.sequence(program, Programs.standard())))
         .returns("CP=0.75; CS=1.0; SXX=4.75; SYY=4.0\n");
+  }
+
+  /** Runs a query on the scott schema; a Hep program applies {@code rules}
+   * before the standard program, so that the rules see the plan that
+   * SqlToRelConverter produces. */
+  private static CalciteAssert.AssertQuery queryAfterHepRules(String sql,
+      RelOptRule... rules) {
+    final Program program =
+        Programs.hep(ImmutableList.copyOf(rules), true,
+            DefaultRelMetadataProvider.INSTANCE);
+    return CalciteAssert.that()
+        .with(CalciteAssert.Config.SCOTT)
+        .query(sql)
+        .withHook(Hook.PROGRAM,
+            Hook.propertyJ(Programs.sequence(program, Programs.standard())));
+  }
+
+  /** AggregateFilterTransposeRule rolls up COUNT WITHIN DISTINCT as if it
+   * were a plain COUNT.
+   * Result validated with PostgreSQL 14, using COUNT(DISTINCT job). */
+  @Test void testAggregateFilterTransposeWithinDistinct() {
+    final String sql = "select deptno, count(*) within distinct (job) as c\n"
+        + "from emp where mgr > 7000 group by deptno order by deptno";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_PROJECT_MERGE,
+        CoreRules.AGGREGATE_FILTER_TRANSPOSE)
+        .returns("DEPTNO=10; C=2\n"
+            + "DEPTNO=20; C=3\n"
+            + "DEPTNO=30; C=3\n");
+  }
+
+  /** AggregateUnionTransposeRule splits SUM WITHIN DISTINCT across the
+   * inputs of a UNION ALL, and keeps the WITHIN DISTINCT keys of the old
+   * input in the top Aggregate.
+   * Departments 10 and 20 each contribute every employee once.
+   * Result validated with PostgreSQL 14, using SUM(sal) over the distinct
+   * (ename, sal) pairs. */
+  @Test void testAggregateUnionTransposeWithinDistinct() {
+    final String sql = "select sum(sal) within distinct (ename) as s\n"
+        + "from (select ename, sal from emp where deptno = 10\n"
+        + "  union all\n"
+        + "  select ename, sal from emp where deptno <= 20)";
+    queryAfterHepRules(sql, CoreRules.PROJECT_SET_OP_TRANSPOSE,
+        CoreRules.PROJECT_MERGE, CoreRules.AGGREGATE_UNION_TRANSPOSE)
+        .returns("S=19625.00\n");
+  }
+
+  /** AggregateJoinTransposeRule splits SUM WITHIN DISTINCT across the inputs
+   * of a join, and keeps the WITHIN DISTINCT keys of the old input.
+   * Result validated with PostgreSQL 14, using SUM(DISTINCT d.deptno). */
+  @Test void testAggregateJoinTransposeWithinDistinct() {
+    final String sql = "select d.dname,\n"
+        + " sum(d.deptno) within distinct (d.deptno) as s\n"
+        + "from dept d join emp e on d.deptno = e.deptno\n"
+        + "group by d.dname order by d.dname";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_PROJECT_MERGE,
+        CoreRules.AGGREGATE_JOIN_TRANSPOSE_EXTENDED)
+        .returns("DNAME=ACCOUNTING; S=10\n"
+            + "DNAME=RESEARCH; S=20\n"
+            + "DNAME=SALES; S=30\n");
+  }
+
+  /** AggregateJoinTransposeRule pushes BIT_XOR below a join, but it does not
+   * count the rows of the other input that join to each row.
+   * The XOR of a value with itself is 0, thus this count changes the result.
+   * Department 30 has 6 employees. Each EMPNO occurs 6 times, thus the
+   * correct BIT_XOR is 0. Departments 10 and 20 have an odd number of
+   * employees, thus their results do not change.
+   * Result validated with PostgreSQL 14. */
+  @Test void testAggregateJoinTransposeBitXor() {
+    final String sql = "select e.deptno, bit_xor(e.empno) as x\n"
+        + "from emp e join emp f on e.deptno = f.deptno\n"
+        + "group by e.deptno order by e.deptno";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_PROJECT_MERGE,
+        CoreRules.AGGREGATE_JOIN_TRANSPOSE_EXTENDED)
+        .returns("DEPTNO=10; X=7687\n"
+            + "DEPTNO=20; X=7985\n"
+            + "DEPTNO=30; X=0\n");
   }
 
   @Test void testAggregateFilter() {

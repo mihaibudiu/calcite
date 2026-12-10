@@ -963,4 +963,21 @@ FROM FriendStates;
 
 !ok
 
+# AggregateMergeRule merges SUM over SUM WITHIN DISTINCT, and the merged
+# call loses WITHIN DISTINCT (gave 60)
+# Result validated with PostgreSQL 14, using SUM(DISTINCT deptno) for the
+# inner call.
+!use scott
+select sum(s) as c
+from (select job, sum(cast(deptno as integer)) within distinct (deptno) as s
+  from emp group by job);
++-----+
+| C   |
++-----+
+| 180 |
++-----+
+(1 row)
+
+!ok
+
 # End within-distinct.iq
