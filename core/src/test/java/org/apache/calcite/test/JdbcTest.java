@@ -3399,6 +3399,20 @@ public class JdbcTest {
             Hook.propertyJ(Programs.sequence(program, Programs.standard())));
   }
 
+  /** AggregateFilterToCaseRule drops the WITHIN GROUP sort order.
+   * Result validated with PostgreSQL 14, using
+   * STRING_AGG(ename, ',' ORDER BY ename DESC) FILTER (WHERE sal > 1000). */
+  @Test void testAggregateFilterToCaseKeepsSortOrder() {
+    final String sql = "select deptno,\n"
+        + " listagg(ename) within group (order by ename desc)\n"
+        + "   filter (where sal > 1000) as l\n"
+        + "from emp group by deptno order by deptno";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_FILTER_TO_CASE)
+        .returns("DEPTNO=10; L=MILLER,KING,CLARK\n"
+            + "DEPTNO=20; L=SCOTT,JONES,FORD,ADAMS\n"
+            + "DEPTNO=30; L=WARD,TURNER,MARTIN,BLAKE,ALLEN\n");
+  }
+
   /** AggregateFilterTransposeRule rolls up COUNT WITHIN DISTINCT as if it
    * were a plain COUNT.
    * Result validated with PostgreSQL 14, using COUNT(DISTINCT job). */
