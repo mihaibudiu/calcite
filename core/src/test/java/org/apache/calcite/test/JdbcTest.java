@@ -54,7 +54,9 @@ import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
 import org.apache.calcite.prepare.Prepare;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
+import org.apache.calcite.rel.rules.AggregateExtractProjectRule;
 import org.apache.calcite.rel.rules.CoreRules;
+import org.apache.calcite.rel.rules.MeasureRules;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelProtoDataType;
@@ -3413,6 +3415,35 @@ public class JdbcTest {
             + "DEPTNO=30; L=WARD,TURNER,MARTIN,BLAKE,ALLEN\n");
   }
 
+  /** AggregateExtractProjectRule removes the WITHIN GROUP sort key SAL from
+   * the new Project, because SAL is not an argument.
+   * Result validated with PostgreSQL 14, using
+   * STRING_AGG(ename, ',' ORDER BY sal, ename). */
+  @Test void testAggregateExtractProjectKeepsSortKey() {
+    final String sql = "select deptno,\n"
+        + " listagg(ename) within group (order by sal, ename) as l\n"
+        + "from emp group by deptno order by deptno";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_PROJECT_MERGE,
+        AggregateExtractProjectRule.SCAN)
+        .returns("DEPTNO=10; L=MILLER,CLARK,KING\n"
+            + "DEPTNO=20; L=SMITH,ADAMS,JONES,FORD,SCOTT\n"
+            + "DEPTNO=30; L=JAMES,MARTIN,WARD,TURNER,ALLEN,BLAKE\n");
+  }
+
+  /** AggregateExtractProjectRule removes the WITHIN DISTINCT key ENAME from
+   * the new Project, and fails to map it.
+   * ENAME is unique, so the result is SUM(sal).
+   * Result validated with PostgreSQL 14, using SUM(sal). */
+  @Test void testAggregateExtractProjectKeepsWithinDistinctKey() {
+    final String sql = "select deptno, sum(sal) within distinct (ename) as s\n"
+        + "from emp group by deptno order by deptno";
+    queryAfterHepRules(sql, CoreRules.AGGREGATE_PROJECT_MERGE,
+        AggregateExtractProjectRule.SCAN)
+        .returns("DEPTNO=10; S=8750.00\n"
+            + "DEPTNO=20; S=10875.00\n"
+            + "DEPTNO=30; S=9400.00\n");
+  }
+
   /** AggregateFilterTransposeRule rolls up COUNT WITHIN DISTINCT as if it
    * were a plain COUNT.
    * Result validated with PostgreSQL 14, using COUNT(DISTINCT job). */
@@ -3508,6 +3539,34 @@ public class JdbcTest {
     queryAfterHepRules(sql,
         CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES_TO_JOIN)
         .returns(expected);
+  }
+
+  /** MeasureRules.AGGREGATE drops the FILTER of AGGREGATE(c), so each job
+   * gets the count of all its employees. The default programs use
+   * MeasureRules.AGGREGATE2, which keeps the FILTER.
+   * Result validated with PostgreSQL 14, using
+   * COUNT(*) FILTER (WHERE deptno = 20). */
+  @Test void testMeasureAggregateRuleKeepsFilter() {
+    final String sql = "select job,\n"
+        + " aggregate(c) filter (where deptno = 20) as c2\n"
+        + "from (select *, count(*) as measure c from emp)\n"
+        + "group by job order by job";
+    final Program program =
+        Programs.hep(
+            ImmutableList.of(MeasureRules.AGGREGATE, CoreRules.PROJECT_MERGE,
+                MeasureRules.PROJECT),
+            true, DefaultRelMetadataProvider.INSTANCE);
+    CalciteAssert.that()
+        .with(CalciteAssert.Config.SCOTT)
+        .with(CalciteConnectionProperty.FUN, "calcite")
+        .query(sql)
+        .withHook(Hook.PROGRAM,
+            Hook.propertyJ(Programs.sequence(program, Programs.standard())))
+        .returns("JOB=ANALYST; C2=2\n"
+            + "JOB=CLERK; C2=2\n"
+            + "JOB=MANAGER; C2=1\n"
+            + "JOB=PRESIDENT; C2=0\n"
+            + "JOB=SALESMAN; C2=0\n");
   }
 
   @Test void testAggregateFilter() {
