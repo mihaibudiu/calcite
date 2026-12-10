@@ -41,6 +41,7 @@ import org.apache.calcite.sql.SqlAggFunction;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
 import org.apache.calcite.util.ImmutableBitSet;
+import org.apache.calcite.util.Optionality;
 import org.apache.calcite.util.Pair;
 import org.apache.calcite.util.mapping.AbstractSourceMapping;
 
@@ -228,6 +229,9 @@ public class AggregateStarTableRule
     // Second, try to satisfy the aggregation based on group set columns.
   tryGroup:
     {
+      if (aggregation.getDistinctOptionality() != Optionality.IGNORED) {
+        break tryGroup;
+      }
       List<Integer> newArgs = new ArrayList<>();
       for (Integer arg : call.getArgList()) {
         int z = tileKey.dimensions.indexOf(arg);

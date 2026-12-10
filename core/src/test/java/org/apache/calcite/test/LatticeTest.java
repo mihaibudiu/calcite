@@ -595,6 +595,27 @@ class LatticeTest {
         .returnsUnordered("deptno=10; C=2", "deptno=20; C=1");
   }
 
+  /** The tile groups by DEPTNO and SALARY, and has the measure COUNT(*).
+   * AggregateStarTableRule computed SUM(salary) for each department from the
+   * SALARY column of the tile. But a row of the tile stands for all the
+   * employees that have that salary: two employees of department 10 earn
+   * 10000, so the result was 17000, not 27000. MAX(salary) does not depend
+   * on duplicate rows, so it can still use the tile.
+   * Results validated with PostgreSQL 14. */
+  @Test void testTileRollUpAggregateOfDimension() {
+    final CalciteAssert.AssertThat with =
+        hrModelWithOneTile("'deptno', 'salary'");
+    with.query("select \"deptno\", sum(\"salary\") as s\n"
+            + "from \"hr\".\"emps\" group by \"deptno\"")
+        .enableMaterializations(true)
+        .returnsUnordered("deptno=10; S=27000.0", "deptno=20; S=8000.0");
+    with.query("select \"deptno\", max(\"salary\") as m\n"
+            + "from \"hr\".\"emps\" group by \"deptno\"")
+        .enableMaterializations(true)
+        .explainContains("EnumerableTableScan(table=[[adhoc, m{1, 3}]])")
+        .returnsUnordered("deptno=10; M=10000.0", "deptno=20; M=8000.0");
+  }
+
   /** Tests a model that uses an algorithm to generate an initial set of
    * tiles.
    *
