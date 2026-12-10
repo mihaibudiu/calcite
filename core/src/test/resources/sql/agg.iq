@@ -5149,3 +5149,22 @@ FROM emp;
 (1 row)
 
 !ok
+
+# The validator fails on FILTER after WITHIN GROUP in PERCENTILE_DISC
+# (UnsupportedOperationException in SqlOperatorBinding.getCollationType)
+# Result validated with PostgreSQL 14.
+select percentile_disc(0.5) within group (order by sal)
+    filter (where deptno = 10) as p,
+  percentile_disc(0.5) within group (order by sal desc)
+    filter (where deptno = 10) as pd,
+  percentile_cont(0.5) within group (order by sal)
+    filter (where deptno = 10) as pc
+from emp;
++---------+---------+---------+
+| P       | PD      | PC      |
++---------+---------+---------+
+| 2450.00 | 2450.00 | 2450.00 |
++---------+---------+---------+
+(1 row)
+
+!ok
